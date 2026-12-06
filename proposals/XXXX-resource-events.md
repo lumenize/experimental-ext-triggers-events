@@ -25,7 +25,7 @@ We bring this proposal to the Tasks and Events working group for discussion, and
 ## References
 
 - **SEP-3415, Events,** [the extension's specification](https://github.com/modelcontextprotocol/ext-events/blob/c77b843/specification/beta/events/events.mdx), at Beta, at commit `c77b843`, from [SEP-3415](https://github.com/modelcontextprotocol/modelcontextprotocol/blob/main/seps/3415-events-extension.md), Final on 2026-11-19. This extension takes its subscriptions and delivery as they stand, makes a subscription through a method of its own as well as through `events/subscribe` (D28), and sends an event of its own, `mcp.resource.collection.updated` rather than the `mcp.resource.updated` its Open Question 2 sketches.
-- **The Filesystems strawman,** [the draft](https://github.com/modelcontextprotocol/experimental-ext-filesystems/blob/80238ac/docs/proposals/resource-operations.md), the Filesystems working group's draft of resource operations, merged from [experimental-ext-filesystems#2](https://github.com/modelcontextprotocol/experimental-ext-filesystems/pull/2) on 2026-11-11, at commit `80238ac`, which the rest of this proposal calls "the strawman". It adds `resources/stat`, `resources/create`, `resources/update` and `resources/delete`. Each resource has a `revision`, a write names the one it expects as `ifMatch`, and a write's result holds a change-set entry for each resource it changed, such as `{uri, effect: "updated", previousRevision, revision}`. This extension takes its `revision` and its change-set entry, and the prototype builds its four methods.
+- **The Filesystems strawman,** [the draft](https://github.com/modelcontextprotocol/experimental-ext-filesystems/blob/386ba00/docs/proposals/resource-operations.md), the Filesystems working group's draft of resource operations, merged from [experimental-ext-filesystems#2](https://github.com/modelcontextprotocol/experimental-ext-filesystems/pull/2) on 2026-11-11 and amended by [experimental-ext-filesystems#6](https://github.com/modelcontextprotocol/experimental-ext-filesystems/pull/6) on 2026-12-05, at commit `386ba00`, which the rest of this proposal calls "the strawman". It adds `resources/stat`, `resources/write` and `resources/delete`. Each resource has a `revision`, a write to an existing resource names the one it expects as `ifMatch`, and a write's result holds a change-set entry for each resource it changed, such as `{uri, effect: "updated", previousRevision, revision}`. This extension takes its `revision` and its change-set entry, and the prototype builds its methods.
 - **The Filesystems problem statements,** [experimental-ext-filesystems](https://github.com/modelcontextprotocol/experimental-ext-filesystems/blob/main/docs/problem-statements.md), that working group's framing of its work. Problem Statement 6 asks a proposal to "Decide whether a client can subscribe to a directory", and asks "Does a client need ordering between its write response and the resulting notification?" A collection answers the first (R24), and revisions the second, since a client orders messages by revision rather than arrival (R15). This extension offers both for that group to weigh.
 - **MCP 2026-07-28,** [the specification](https://modelcontextprotocol.io/specification/2026-07-28), the revision this extension builds on, for `resources/read`, pagination and `CacheableResult`.
 - **SEP-2640, Skills over MCP,** [the extension](https://github.com/modelcontextprotocol/modelcontextprotocol/blob/main/seps/2640-skills-extension.md), Final, which serves a skill's files as resources, such as `skill://pdf-processing/scripts/extract.py`. A client that loaded a skill can watch its files with this extension, as § *Use cases* shows.
@@ -168,11 +168,11 @@ Each client now holds every ticket, is subscribed, and is caught up to `"107"`, 
 
 #### Step 2, at `"108"`: Y closes ticket-3
 
-Y closes ticket-3 with the strawman's `resources/update`, sending the whole closed ticket, and its copy's revision as `ifMatch` (R7).
+Y closes ticket-3 with the strawman's `resources/write`, sending the whole closed ticket, and its copy's revision as `ifMatch` (R7).
 
 ```jsonc
 {
-  "method": "resources/update",
+  "method": "resources/write",
   "params": {
     "uri": "tickets/ticket-3",
     "ifMatch": "101",
@@ -344,8 +344,8 @@ A catch-up on `{type}/{id}` brings ticket-9 and its note as they stood at one mo
 X -> A   resources/collection/sync tickets/{id}, with its delivery
 A -> X   page 1: ticket-3 at "101", ticket-7 at "107",
          hasMore, nextFrom "107", nextCursor
-Y -> A   resources/update ticket-3, at "108"
-Y -> A   resources/update ticket-9, at "109"
+Y -> A   resources/write ticket-3, at "108"
+Y -> A   resources/write ticket-9, at "109"
 X -> A   resources/collection/sync, with that cursor
 A -> X   page 2: ticket-9 at "109",
          hasMore, nextFrom "107"   page 1's again, and no nextCursor
@@ -403,7 +403,7 @@ X's own event, when it arrives, names a revision earlier than X's copy, and chan
 
 ```text
 From "107" as in the simple happy path:
-X -> A   resources/update ticket-3, ifMatch "101"
+X -> A   resources/write ticket-3, ifMatch "101"
 A -> X   event: ticket-3 at "109"              arrives before the reply
          X doesn't hold "109", so it syncs from "107"
 Y -> A   resources/delete ticket-3, at "111"
@@ -512,7 +512,7 @@ Each decision keeps the number the rules cite it by, and opens by restating its 
 
 ### Writes
 
-**D7. A client's own writes use the strawman's four methods.** Their replies carry the revision of each resource a write changed (R7, R17), which lets the writer skip the event its own write sends (R9, R11). A write made another way, such as through a server's tools, returns no revision a client can rely on, so its writer would catch up on its own change. Changes from anywhere else still land at moments and send events (R2, R10).
+**D7. A client's own writes use the strawman's three methods.** Their replies carry the revision of each resource a write changed (R7, R17), which lets the writer skip the event its own write sends (R9, R11). A write made another way, such as through a server's tools, returns no revision a client can rely on, so its writer would catch up on its own change. Changes from anywhere else still land at moments and send events (R2, R10).
 
 ### Access
 
@@ -544,7 +544,7 @@ This extension sends its events by SEP-3415's delivery modes as they stand, so t
 
 [lumenize/resource-webhooks-on-events](https://github.com/lumenize/resource-webhooks-on-events) builds this extension on Cloudflare Workers, without an MCP SDK, and with the spec's `schema.ts` as its only schema. It has two parts, each a Durable Object:
 
-- **A, the server.** It serves tickets and notes, with the strawman's four methods for writes and zero-padded counters for moments. Clients register by Client ID Metadata Document.
+- **A, the server.** It serves tickets and notes, with the strawman's methods for writes, still `resources/create` and `resources/update` as at `80238ac`, and zero-padded counters for moments. Clients register by Client ID Metadata Document.
 - **B, a gateway** in SEP-3415's forward-proxy deployment, which verifies each delivery and passes it to its client over a WebSocket.
 
 A client library, `src/client/copies.ts`, keeps copies by the client's rules: R9, R11, R12, R15, R16, R18, R19, R21 and R23. A serves two layouts in its tests. One puts tickets and notes on one timeline and also lists `{type}/{id}`. The other gives each its own timeline, so closing a ticket closes its note at a moment on each, which breaks R4 on purpose, to test a write that commits once per timeline. The deployed Worker serves the first.

@@ -18,7 +18,7 @@ Writes use the Filesystems working group's strawman methods, and a resource's re
 
 An event carries no state, so a lost, repeated or late one does no harm: the next event shows that one went unaccounted for, and the next sync brings whatever it missed. A working prototype builds all of it, as § *Reference Implementation* describes.
 
-While the prototype and § *Motivation* mention webhooks explicitly, nothing in this proposal prevents its event from being delivered over an SSE stream, by SEP-3415's push delivery, to a client that subscribed with `events/subscribe` (R18). Further, the proposal and the prototype both support a client that polls, with no stream at all (§ *Use cases*).
+A client hears of a change by webhook or by SEP-3415's push delivery over a stream. Or it polls the sync itself, with no subscription at all (§ *Webhooks, push and polling*). Whichever it uses, it then syncs. The prototype builds webhooks and polling.
 
 We bring this proposal to the Tasks and Events working group for discussion, and are looking for a sponsor.
 
@@ -70,6 +70,7 @@ The Tasks and Events working group's [charter](https://modelcontextprotocol.io/c
 - **A client behind a gateway.** A client on a laptop or in a browser, with no URL a server can reach, names its gateway's URL, as in SEP-3415's forward-proxy deployment.
 - **A collection of documents.** A client syncs `https://notes.example/notes/{id}` with a `delivery`, hears of each note created, edited or deleted, and syncs once after a night away.
 - **A client that can't take webhooks.** A command-line client polls `resources/collection/sync` for `https://notes.example/notes/{id}`, with no `delivery`, as often as each result's `nextPollMs` asks: one request for the whole collection, and an empty result when nothing changed.
+- **A client that passes events to an agent.** A client takes events by SEP-3415's push delivery and hands each to an agent. It keeps no moment of its own, so it syncs the collection on each event, and the agent reads what the sync brought (R28).
 - **A skill served over MCP.** A client that loaded `skill://code-review/SKILL.md` syncs `skill://code-review/{+path}` with a `delivery`, hears of each changed file, and can ask for approval again before the model next uses the skill.
 
 § *Specification* answers the four problems. § *Rationale* says why, against the alternatives.
@@ -162,9 +163,9 @@ Each client now holds every ticket, is subscribed, and is caught up to `"107"`, 
 | ticket-7 and ticket-9 | `"107"` | **`"107"`** | **`"107"`** |
 
 - **R22.** A client keeps a collection with `resources/collection/sync`. A sync names a uri-specification, as `uri` or `uriTemplate`, and over Streamable HTTP its request MUST carry `Mcp-Name` holding that `uri` or `uriTemplate`, as `resources/read`'s carries its `uri`. The server MUST authorize it as a `resources/read` of each covered resource (R25), and MUST answer `InvalidParams` (`-32602`), with `data.reason` `"notFound"`, to one naming a uri-specification it neither lists nor covers (R24). A sync with no `from` is a first read. Its `changes` hold an entry for each resource in the collection, with `effect` `created`, its `revision` and its `contents`, and its `nextFrom` is the timeline's latest moment. Each resource MUST be as it stood at `nextFrom` or later. A long first read comes in pages (R26). A sync's result is a plain result, not a core `CacheableResult` (D12).
-  - A uri on its own is a collection of one, and a client watching one SHOULD first read it with a sync too, rather than `resources/read`, since only a sync brings a `nextFrom` to sync from next. A copy's revision can be older than the history the server keeps, so a sync from it could get `momentExpired` (R21), while `nextFrom` is the timeline's latest moment.
+  - A uri on its own is a collection of one. A client watching one that keeps the moment it is caught up to SHOULD first read it with a sync too, rather than `resources/read`, since only a sync brings a `nextFrom` to sync from next. A client that keeps no moment can use `resources/read` (R28). A copy's revision can be older than the history the server keeps, so a sync from it could get `momentExpired` (R21), while `nextFrom` is the timeline's latest moment.
 - **R18.** A client subscribes by sending a `delivery` in a sync: SEP-3415's webhook delivery, with that SEP's `ttlMs` beside it if the client suggests a lifetime. The server MUST process it under every rule SEP-3415 sets for an `events/subscribe` of `mcp.resource.collection.updated` with the sync's uri-specification as its `arguments`: the principal in the subscription's key, the checks of the callback URL and the secret, the verification handshake and its limits, and the grant. A sync carries no `Mcp-Param-*` headers, even where the event's `inputSchema` marks its arguments with `x-mcp-header`, since SEP-3415 asks for them only on `events/*` requests, and a sync's `Mcp-Name` already carries its uri-specification (R22). It MUST write the subscription, or refresh it, in one atomic step with the read of the result's `nextFrom`, so no change falls between the two. The result's `subscription` holds SEP-3415's `id` and `refreshBefore`, and its `deliveryStatus` when the server reports one. A sync answered with an error MUST NOT write or refresh a subscription. A client new to a uri-specification sends its `delivery` in its first read, and refreshes with one in a sync from the moment it is caught up to (R12). It unsubscribes with SEP-3415's `events/unsubscribe`.
-  - The server lists the event in `events/list` (R20), so a client MAY subscribe with `events/subscribe` instead, naming the uri-specification as `arguments`: `{uri}`, `{uriTemplate}`, or later `{uriGlob}`. It is the same subscription, with the same `id`, and the way to SEP-3415's other delivery modes. A client that subscribes that way MUST then sync, with no `delivery`, so no change falls between its last sync and the subscription.
+  - The server lists the event in `events/list` (R20), so a client MAY subscribe with `events/subscribe` instead, naming the uri-specification as `arguments`: `{uri}`, `{uriTemplate}`, or later `{uriGlob}`. It is the same subscription, with the same `id`, and the way to SEP-3415's push delivery. R27 rules out its poll mode. A client that subscribes that way MUST then sync, with no `delivery`, so no change falls between its last sync and the subscription.
 
 #### Step 2, at `"108"`: Y closes ticket-3
 
@@ -279,8 +280,44 @@ X's copy is at `"101"`, the patch's `previousRevision`, so X applies it (R19), a
   - Otherwise, if the client holds each uri in `changes`, or its tombstone, at that entry's `revision` or later, it need not sync, and is caught up to the greatest `revision` in `changes`. This is how a writer accounts for its own change with no call.
   - Otherwise the client MUST sync. An event with no `changes`, or with none listed, always brings a sync.
   - A client MUST NOT move what it is caught up to on an event with no `previousMoment`. It syncs if it lacks a change the event names.
+- **R28.** Syncing on every event is always safe, whatever the client missed. R11 only lets a client skip the syncs it doesn't need, which are mostly for its own changes.
+  - A client that keeps the moment it is caught up to MAY sync on every `mcp.resource.collection.updated`, catching up from that moment, and skip R11's comparison.
+  - A client that keeps no such moment can't make R11's comparison, so it MUST sync on every event, with a first read, unless the next bullet lets it read instead. It still keeps copies, even if only in an agent's context. A first read brings the whole collection each time, where a catch-up brings only what changed.
+  - A client that watches a single uri and keeps no moment MAY read it with `resources/read` instead, since the event names the uri, and a read brings it as it stands whatever was missed. It reads again on each occasion R12 lists, or it holds a stale copy until the next event.
 - **R13.** A sync that names a `from`, the moment the client is caught up to, is a catch-up. It also names any patch formats the client applies, as `patchMimeTypes`. Without a `delivery` it stores nothing, and needs no subscription. A catch-up's `changes` MUST hold every covered resource changed after `from` and at or before its `nextFrom`, as it stood at `nextFrom`, a deleted one as a tombstone, so a resource missing from them did not change in that span. With `hasMore` false, its `nextFrom` MUST be no earlier than any moment on its timeline that the server had sent when it was read. A client that polls SHOULD wait the result's `nextPollMs` before its next sync, with a floor, as in SEP-3415's poll mode (D12), except while `hasMore` is true (R14).
   - A uri-specification on a timeline gets the timeline's latest moment as its `nextFrom` before any resource it covers exists. The server MUST answer `InvalidParams` (`-32602`) to a sync naming both a `from` and a `cursor`.
+
+### Webhooks, push and polling
+
+**A client hears of a change in whichever way suits it, and then syncs.** The sync is the same in every case. Only what prompts it differs:
+
+- **Webhook.** The client sends a `delivery` in a sync, as X and Y did in step 1, and the server POSTs each event to it (R18).
+- **Push.** The client subscribes with `events/subscribe` and opens SEP-3415's `events/stream`, then syncs with no `delivery`, so no change falls between the two (R18). Each event arrives on the stream. When the stream ends, the client opens another and syncs (R12).
+- **Polling.** The client syncs with no `delivery`, as often as each result's `nextPollMs` asks (R13). It holds no subscription and gets no events, since each sync brings every change since the last.
+
+A catch-up is this event's poll mode. SEP-3415's poll mode has a field for each of the catch-up's, and the catch-up adds the contents:
+
+| SEP-3415's `events/poll` | A catch-up |
+|---|---|
+| `cursor` sent and returned | `from` sent and `nextFrom` returned |
+| `hasMore`: poll again at once | `hasMore`: sync again at once (R14) |
+| `nextPollMs` | `nextPollMs` (D12) |
+| `truncated`: some events were skipped | `momentExpired`: the history is gone, so start over (R21) |
+| `events`: what happened | `changes`: each changed resource as it stands now (R19) |
+
+A client that polls `tickets/{id}` from `"107"`, while Y closes ticket-3 at `"108"`, sees this:
+
+```text
+C -> A   resources/collection/sync tickets/{id} from "107"
+A -> C   no changes, nextFrom "107", nextPollMs 30000
+         ...30 seconds later
+C -> A   resources/collection/sync tickets/{id} from "107"
+A -> C   ticket-3 at "108", closed, nextFrom "108", nextPollMs 30000
+```
+
+SEP-3415's own poll mode would bring this client nothing. The event's `cursor` is null (R10), and a poll with a null cursor starts from now and returns no events. A cursor holding the moment would make it work, but only as a slower way to the same place, since a poll would say what changed and a sync would still have to bring it (D30).
+
+- **R27.** A server whose `cursor` for `mcp.resource.collection.updated` is null (R10) MUST NOT offer SEP-3415's poll mode for it. A client that polls syncs instead (R13).
 
 ### Timelines and moments
 
@@ -416,7 +453,12 @@ A -> X   reply: ticket-3 at "109"              earlier than "111", so ignored
 
 **Missed events.**
 
-- **R12.** A client SHOULD sync each uri-specification it subscribed to whenever it might have missed events: at each SEP-3415 refresh, which is one sync carrying its `delivery` and its `from` (R18), on reconnecting to its gateway or a `subscriptions/listen` stream, on starting, and on a `gap` envelope. A subscription with no expiry still gets SEP-3415's occasional refresh.
+- **R12.** A client SHOULD sync each uri-specification it subscribed to whenever it might have missed events:
+  - at each SEP-3415 refresh, which is one sync carrying its `delivery` and its `from` (R18), and a subscription with no expiry still gets SEP-3415's occasional refresh;
+  - when its `events/stream` ends and it opens another, over Streamable HTTP or stdio;
+  - on reconnecting to its gateway or a `subscriptions/listen` stream;
+  - on starting;
+  - on a `gap` envelope.
   - A client can miss events without knowing, as a backend can when its webhook endpoint is down while the process holding its copies stays up. SEP-3415 retries each event, so a short outage loses none, and a missed event costs nothing once another event arrives, since its `previousMoment` shows the gap and brings a sync (R11). A quiet collection stays stale at most until the next refresh, whose `deliveryStatus` says whether deliveries had been failing, so such a client sets its refresh interval to the staleness it can tolerate, even when granted no expiry.
 
 **A template the server doesn't list.** A client that loaded `skill://code-review/SKILL.md` also wants the skill's other files, such as `skill://code-review/scripts/lint.py`, from a server that lists one template, `skill://{skill}/{+path}`, for all its skills. The client subscribes to `skill://code-review/{+path}`, and the server accepts it, since the listed template matches every uri the client's could. To check, the server turns the client's template into a sample uri and matches it against the listed template, as this pseudo-code does:
@@ -460,7 +502,7 @@ covers(listed, clientTemplate):
 
 ### Declaring the extension
 
-- **R20.** A server declares this extension in `capabilities.extensions` under a provisional identifier, `io.modelcontextprotocol/resource-events`, as SEP-2133 asks. A server that declares it MUST serve `resources/collection/sync`, and list `mcp.resource.collection.updated` in `events/list`, with whichever of SEP-3415's delivery modes it offers. The extension reserves the prefix `resources/collection/` for its method, beside core's and the strawman's under `resources/`. The event's name waits on Open Question 2's decision about an `mcp.*` prefix.
+- **R20.** A server declares this extension in `capabilities.extensions` under a provisional identifier, `io.modelcontextprotocol/resource-events`, as SEP-2133 asks. A server that declares it MUST serve `resources/collection/sync`, and list `mcp.resource.collection.updated` in `events/list`, with whichever of SEP-3415's delivery modes it offers, poll excepted while its cursor is null (R27). The extension reserves the prefix `resources/collection/` for its method, beside core's and the strawman's under `resources/`. The event's name waits on Open Question 2's decision about an `mcp.*` prefix.
 
 ### uriGlob, later
 
@@ -501,6 +543,12 @@ Each decision keeps the number the rules cite it by, and opens by restating its 
 **D13. A long catch-up is a run of short ones.** A server may stop a catch-up short, bringing each resource as it stood where it stopped (R13, R14), so a long catch-up is a run of ordinary ones, as polls are in SEP-3415, and every patch applies in order. Four other kinds of paging were weighed against it. Taking the last entry's `revision` as the moment the client is caught up to, beside a field holding the timeline's latest moment, gave the client two rules, and could not stop short with no changes. Pages bringing each resource at its revision cost a read for each resource changed on both sides of a page's end. Sending the first page's `from` again on every page, with a `cursor` beside it, needs both fields and a rule for which one a patch starts from. A fixed end sent back on every page, as `through`, cost a field and a catch-up after the last page.
 
 **D15. A catch-up never stops partway through a moment.** Stopping there would leave the client's copies matching no moment until its next catch-up. So a server runs a result long to finish a moment. Such a result is never larger than a start-over, which sends every resource in the collection, and a server that still can't finish one answers `momentTooLarge` (R14). Reusing `momentExpired` would tell a client its `from` had expired when it hadn't. SEP-3415's `ResourceExhausted`, whose code its Open Question 5 may fold into `-32602`, would give a client a second code for the one response, starting over.
+
+**D30. A catch-up is the poll, and the event's `cursor` stays null.** A client that polls syncs (R13), and a server doesn't offer SEP-3415's poll mode for this event (R27). Akshit (@akshit9162) [asked](https://github.com/modelcontextprotocol/ext-events/pull/19#issuecomment-7617995324) whether the cursor could hold the moment instead, which would make `events/poll` work. It stays null for these reasons:
+
+- **Events' poll replays messages, and a client keeping copies wants state.** A client 500 changes behind wants each changed resource once, as it stands now, not 500 events to read through. [ext-events#26](https://github.com/modelcontextprotocol/ext-events/issues/26) describes the same mismatch for tasks.
+- **A poll would need a sync after it.** An event names what changed and carries none of it (D5), so the client would make two calls where a catch-up makes one.
+- **A non-null cursor costs the server bookkeeping for webhooks.** SEP-3415 asks an event type to keep its cursor null throughout or non-null throughout, so a cursor that served polling would serve webhooks too. There it is a safe-to-persist watermark, which the server computes from the ack status of each event in flight.
 
 ### Reading collections
 
@@ -554,10 +602,11 @@ An implementation in an official SDK comes next, since an Extensions Track SEP n
 
 ### Tested, and not yet tested
 
-- **505 tests pass,** and a check fails the run unless a passing test names every rule above but R25. Each new test was mutation-checked: broken code turned it red.
+- **505 tests pass,** and a check fails the run unless a passing test names every rule from R1 to R26 but R25. Each new test was mutation-checked: broken code turned it red.
 - **Each MUST of SEP-3415's that the prototype uses has a test.**
 - **MCP's conformance suite,** `@modelcontextprotocol/conformance` 0.2.0-alpha.12 at revision 2026-07-28, passes against A and against the client, with a baseline that lists the features neither offers, such as prompts.
 - **A deployed tier runs on Cloudflare.** Two clients each sync with a delivery. One closes a ticket, and its own event moves it forward with no call. The other syncs, and gets a merge patch.
+- **A refuses `events/poll`,** as R27 asks. It refuses `events/stream` too, since push is designed but not built, along with R12's sync when a stream ends. R28's client that keeps no moment is not built either.
 - **Designed, not built:** several writers minting moments at once, subscriptions granted no expiry, R12's catch-up on a `subscriptions/listen` stream and the `deliveryStatus` it cites, uriGlob, access that differs by principal (R25), and a restore from a real backup, whose steps an operator reset takes in the tests (R21).
 - **Only the prototype's own client and server have run the extension so far.** The strawman's methods are built for the happy path and a conflicting write.
 
